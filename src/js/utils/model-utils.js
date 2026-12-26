@@ -1,11 +1,11 @@
 // Per-million-token pricing in USD.
 //
-// Claude rates: platform.claude.com/docs/en/about-claude/pricing (verified 2026-11-27).
+// Claude rates: platform.claude.com/docs/en/about-claude/pricing (verified 2026-12-27).
 //   cacheWrite is the 5-minute write (1.25x input), cacheWrite1h the 1-hour write (2x input),
-//   cacheRead a cache hit (0.1x input). Exceptions: Opus/Sonnet 5.5 hits are 0.05x and
+//   cacheRead a cache hit (0.1x input). Exceptions: Opus/Sonnet 5.5 and 5.6 hits are 0.05x and
 //   Fable/Mythos 5.1 and 5.2 hits are 0.025x. Haiku 5.5 bills the whole request at 5x once its
 //   prompt (input + cache reads + cache writes) passes 100K tokens.
-// OpenAI rates: developers.openai.com/api/docs/pricing (verified 2026-11-27).
+// OpenAI rates: developers.openai.com/api/docs/pricing (verified 2026-12-27).
 //   OpenAI cache writes are included for completeness; Codex transcripts expose cached
 //   input tokens but not cache-write tokens, so the collector only bills cache reads.
 //   Models with a long-context tier bill the whole request at it past 272K input tokens.
@@ -29,13 +29,14 @@ function familyVersion(m, family) {
 }
 
 // `promptTokens` is one request's input + cache reads + cache writes (Haiku 5.5 tiers on it);
-// `inputTokens` is one Codex request's input, cached included (long-context tiers use it).
-export function getPricingForModel(model, { promptTokens = 0, inputTokens = 0 } = {}) {
+// `inputTokens` is one Codex request's input, cached included (long-context tiers use it);
+// `date` is its YYYY-MM-DD day (GPT-5.6 Sol's rate depends on it).
+export function getPricingForModel(model, { promptTokens = 0, inputTokens = 0, date = '' } = {}) {
     if (!model) return claudeRates(3, 15);
     const m = normalize(model);
 
     // ── OpenAI / Codex ────────────────────────────────────────────────────
-    if (m.startsWith('gpt-') || m.includes('codex')) return getCodexPricing(m, inputTokens);
+    if (m.startsWith('gpt-') || m.includes('codex')) return getCodexPricing(m, inputTokens, date);
 
     // ── Claude: top tier ──────────────────────────────────────────────────
     if (m.includes('mythos-preview')) return claudeRates(25, 125);
@@ -75,18 +76,20 @@ export function getPricingForModel(model, { promptTokens = 0, inputTokens = 0 } 
 }
 
 // `m` is already normalized by getPricingForModel.
-function getCodexPricing(m, inputTokens) {
+function getCodexPricing(m, inputTokens, date) {
     const tier = (short, long) => (inputTokens > 272_000 ? long : short);
 
     // Domain models (Trusted Access / Legal / Healthcare). Legal, Healthcare and Rosalind
-    // configurations are on promotional pricing through at least 2026-12-31.
+    // configurations are on promotional pricing through at least 2026-12-31 (GPT-6.3 Astra
+    // for Law through 2027-03-31).
+    if (m.includes('gpt-6-2-cyber')) return tier({ input: 40.00, output: 200.00, cacheWrite: 50.00, cacheRead: 2.00 }, { input: 80.00, output: 300.00, cacheWrite: 100.00, cacheRead: 4.00 });
     if (m.includes('gpt-6-cyber')) return tier({ input: 20.00, output: 100.00, cacheWrite: 25.00, cacheRead: 2.00 }, { input: 40.00, output: 150.00, cacheWrite: 50.00, cacheRead: 4.00 });
     // GPT-5.6 Cyber and GPT-5.5 Cyber Preview list no long-context tier; checked before the gpt-5-6 / gpt-5-5 rules.
     if (m.includes('gpt-5-6-cyber') || m.includes('gpt-5-5-cyber')) return { input: 12.50, output: 75.00, cacheWrite: 15.625, cacheRead: 1.25 };
     if (m.includes('gpt-6-rosalind')) return tier({ input: 10.00, output: 50.00, cacheWrite: 12.50, cacheRead: 1.00 }, { input: 20.00, output: 75.00, cacheWrite: 25.00, cacheRead: 2.00 });
     if (m.includes('gpt-rosalind')) return { input: 5.00, output: 25.00, cacheWrite: 6.25, cacheRead: 0.50 }; // Research / Discovery
-    // GPT-6.2 Astra / Sol, incl. the -law and -healthcare configurations.
-    if (m.includes('gpt-6-2-astra')) return tier({ input: 8.00, output: 40.00, cacheWrite: 10.00, cacheRead: 0.40 }, { input: 16.00, output: 60.00, cacheWrite: 20.00, cacheRead: 0.80 });
+    // GPT-6.3 / 6.2 Astra and GPT-6.2 Sol, incl. the -law and -healthcare configurations.
+    if (m.includes('gpt-6-3-astra') || m.includes('gpt-6-2-astra')) return tier({ input: 8.00, output: 40.00, cacheWrite: 10.00, cacheRead: 0.40 }, { input: 16.00, output: 60.00, cacheWrite: 20.00, cacheRead: 0.80 });
     if (m.includes('gpt-6-2-sol')) return tier({ input: 2.00, output: 10.00, cacheWrite: 2.50, cacheRead: 0.10 }, { input: 4.00, output: 15.00, cacheWrite: 5.00, cacheRead: 0.20 });
     // GPT-6 Astra, incl. Astra for Law and Astra for Healthcare.
     if (m.includes('gpt-6-astra')) return tier({ input: 10.00, output: 50.00, cacheWrite: 12.50, cacheRead: 1.00 }, { input: 20.00, output: 75.00, cacheWrite: 25.00, cacheRead: 2.00 });
@@ -97,8 +100,11 @@ function getCodexPricing(m, inputTokens) {
 
     if (m.includes('gpt-5-6-terra')) return tier({ input: 2.00, output: 12.00, cacheWrite: 2.50, cacheRead: 0.20 }, { input: 4.00, output: 18.00, cacheWrite: 5.00, cacheRead: 0.40 });
     if (m.includes('gpt-5-6-luna')) return tier({ input: 0.20, output: 1.20, cacheWrite: 0.25, cacheRead: 0.02 }, { input: 0.40, output: 1.80, cacheWrite: 0.50, cacheRead: 0.04 });
-    // GPT-5.6 Sol is on promotional pricing through 2026-11-30.
-    if (m.includes('gpt-5-6-sol') || m === 'gpt-5-6' || m.startsWith('gpt-5-6-')) return tier({ input: 4.00, output: 20.00, cacheWrite: 5.00, cacheRead: 0.40 }, { input: 8.00, output: 30.00, cacheWrite: 10.00, cacheRead: 0.80 });
+    if (m.includes('gpt-5-6-sol') || m === 'gpt-5-6' || m.startsWith('gpt-5-6-')) {
+        // Promotional pricing ran 2026-08-21 through 2026-11-30; usage from then keeps that rate.
+        if (date >= '2026-08-21' && date <= '2026-11-30') return tier({ input: 4.00, output: 20.00, cacheWrite: 5.00, cacheRead: 0.40 }, { input: 8.00, output: 30.00, cacheWrite: 10.00, cacheRead: 0.80 });
+        return tier({ input: 5.00, output: 30.00, cacheWrite: 6.25, cacheRead: 0.50 }, { input: 10.00, output: 45.00, cacheWrite: 12.50, cacheRead: 1.00 });
+    }
 
     // Plain GPT-5 and gpt-5-codex, dated snapshots included — before the gpt-5.N rules,
     // which would otherwise read "gpt-5-2025-08-07" as GPT-5.2.
@@ -106,7 +112,7 @@ function getCodexPricing(m, inputTokens) {
 
     if (m.includes('codex-mini-latest')) return { input: 1.50, output: 6.00, cacheWrite: 0, cacheRead: 0.375 };
 
-    if (m.includes('gpt-5-5-pro')) return { input: 30.00, output: 180.00, cacheWrite: 0, cacheRead: 0 };
+    if (m.includes('gpt-5-5-pro')) return tier({ input: 30.00, output: 180.00, cacheWrite: 0, cacheRead: 0 }, { input: 60.00, output: 270.00, cacheWrite: 0, cacheRead: 0 });
     if (m.includes('gpt-5-5')) return tier({ input: 5.00, output: 30.00, cacheWrite: 0, cacheRead: 0.50 }, { input: 10.00, output: 45.00, cacheWrite: 0, cacheRead: 1.00 });
 
     if (m.includes('gpt-5-4-pro')) return tier({ input: 30.00, output: 180.00, cacheWrite: 0, cacheRead: 0 }, { input: 60.00, output: 270.00, cacheWrite: 0, cacheRead: 0 });
@@ -119,7 +125,7 @@ function getCodexPricing(m, inputTokens) {
     if (m.includes('gpt-5-2-pro')) return { input: 21.00, output: 168.00, cacheWrite: 0, cacheRead: 0 };
     if (m.includes('gpt-5-2')) return { input: 1.75, output: 14.00, cacheWrite: 0, cacheRead: 0.175 }; // incl. gpt-5.2-codex
 
-    // gpt-5.1-codex(-max/-mini) and gpt-5-codex are no longer listed; last published rates.
+    // gpt-5.1-codex(-max/-mini) and the whole GPT-5 family are no longer listed; last published rates.
     if (m.includes('gpt-5-1-codex-mini')) return { input: 0.25, output: 2.00, cacheWrite: 0, cacheRead: 0.025 };
     if (m.includes('gpt-5-1')) return { input: 1.25, output: 10.00, cacheWrite: 0, cacheRead: 0.125 };
 
@@ -140,12 +146,16 @@ export function getModelInfo(model) {
     const m = normalize(model);
 
     // ── OpenAI / Codex ────────────────────────────────────────────────────
+    if (m.includes('gpt-6-2-cyber')) return { name: 'GPT-6.2 Cyber', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-cyber')) return { name: 'GPT-6 Cyber', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-5-6-cyber')) return { name: 'GPT-5.6 Cyber', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-5-5-cyber')) return { name: 'GPT-5.5 Cyber Preview', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-rosalind')) return { name: 'GPT-6 Rosalind', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-rosalind-research')) return { name: 'GPT Rosalind Research', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-rosalind-discovery')) return { name: 'GPT Rosalind Discovery', cls: 'model-gpt-frontier' };
+    if (m.includes('gpt-6-3-astra-law')) return { name: 'GPT-6.3 Astra for Law', cls: 'model-gpt-frontier' };
+    if (m.includes('gpt-6-3-astra-healthcare')) return { name: 'GPT-6.3 Astra for Healthcare', cls: 'model-gpt-frontier' };
+    if (m.includes('gpt-6-3-astra')) return { name: 'GPT-6.3 Astra', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-2-astra-law')) return { name: 'GPT-6.2 Astra for Law', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-2-astra-healthcare')) return { name: 'GPT-6.2 Astra for Healthcare', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-2-astra')) return { name: 'GPT-6.2 Astra', cls: 'model-gpt-frontier' };
@@ -156,8 +166,10 @@ export function getModelInfo(model) {
     if (m.includes('gpt-6-1-sol-healthcare')) return { name: 'GPT-6.1 Sol for Healthcare', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-astra')) return { name: 'GPT-6 Astra', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-1-sol')) return { name: 'GPT-6.1 Sol', cls: 'model-gpt-frontier' };
+    if (m.includes('gpt-6-1-terra-healthcare')) return { name: 'GPT-6.1 Terra for Healthcare', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-1-terra')) return { name: 'GPT-6.1 Terra', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-6-sol')) return { name: 'GPT-6 Sol', cls: 'model-gpt-frontier' };
+    if (m.includes('gpt-6-luna-healthcare')) return { name: 'GPT-6 Luna for Healthcare', cls: 'model-gpt-mini' };
     if (m.includes('gpt-6-luna')) return { name: 'GPT-6 Luna', cls: 'model-gpt-mini' };
     if (m.includes('gpt-5-6-terra')) return { name: 'GPT-5.6 Terra', cls: 'model-gpt-frontier' };
     if (m.includes('gpt-5-6-luna')) return { name: 'GPT-5.6 Luna', cls: 'model-gpt-mini' };

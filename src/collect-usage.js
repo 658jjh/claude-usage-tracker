@@ -31,7 +31,7 @@ const CACHE_FILE = path.join(OUTPUT_DIR, 'sessions-cache.json');
 const SCAN_INDEX_FILE = path.join(OUTPUT_DIR, 'scan-index.json');
 // Bump whenever a rate in getPricing / getCodexPricing changes: a scan index stamped
 // with another version is discarded, so every file is re-parsed at the new prices.
-const PRICING_VERSION = '2026-11-27';
+const PRICING_VERSION = '2026-12-27';
 
 const HOME = os.homedir();
 const TZ_OFFSET = -new Date().getTimezoneOffset() / 60;
@@ -64,9 +64,9 @@ function parseTimestamp(ts) {
 const normalizeModel = (model) => model.toLowerCase().replace(/[._]/g, '-');
 
 // Anthropic USD per 1M tokens — platform.claude.com/docs/en/about-claude/pricing
-// (verified 2026-11-27). cacheWrite is the 5-minute write (1.25x input), cacheWrite1h
+// (verified 2026-12-27). cacheWrite is the 5-minute write (1.25x input), cacheWrite1h
 // the 1-hour write (2x input), cacheRead a cache hit (0.1x input — 0.05x on Opus/Sonnet
-// 5.5, 0.025x on Fable/Mythos 5.1 and 5.2). Keep in sync with src/js/utils/model-utils.js.
+// 5.5 and 5.6, 0.025x on Fable/Mythos 5.1 and 5.2). Keep in sync with src/js/utils/model-utils.js.
 const claudeRates = (input, output, readMultiplier = 0.1) => ({
   input, output, cacheWrite: input * 1.25, cacheWrite1h: input * 2, cacheRead: input * readMultiplier,
 });
@@ -133,24 +133,26 @@ function claudeRequestCost(model, { input = 0, output = 0, cacheRead = 0, cacheW
 }
 
 // OpenAI USD per 1M tokens — developers.openai.com/api/docs/pricing (verified
-// 2026-11-27). Codex transcripts expose cached input tokens, not cache-write
+// 2026-12-27). Codex transcripts expose cached input tokens, not cache-write
 // tokens, so cacheWrite is retained for reference but is not used by this parser.
 // Models with a long-context tier bill the whole request at it once its input
-// (cached included) passes 272K tokens.
-function getCodexPricing(model, inputTokens = 0) {
+// (cached included) passes 272K tokens. `date` is the request's local YYYY-MM-DD.
+function getCodexPricing(model, inputTokens = 0, date = '') {
   if (!model) return { input: 4.00, output: 20.00, cacheWrite: 5.00, cacheRead: 0.40 };
   const m = normalizeModel(model);
   const tier = (short, long) => (inputTokens > 272_000 ? long : short);
 
   // Domain models (Trusted Access / Legal / Healthcare). Legal, Healthcare and Rosalind
-  // configurations are on promotional pricing through at least 2026-12-31.
+  // configurations are on promotional pricing through at least 2026-12-31 (GPT-6.3 Astra
+  // for Law through 2027-03-31).
+  if (m.includes('gpt-6-2-cyber')) return tier({ input: 40.00, output: 200.00, cacheWrite: 50.00, cacheRead: 2.00 }, { input: 80.00, output: 300.00, cacheWrite: 100.00, cacheRead: 4.00 });
   if (m.includes('gpt-6-cyber')) return tier({ input: 20.00, output: 100.00, cacheWrite: 25.00, cacheRead: 2.00 }, { input: 40.00, output: 150.00, cacheWrite: 50.00, cacheRead: 4.00 });
   // GPT-5.6 Cyber and GPT-5.5 Cyber Preview list no long-context tier; checked before the gpt-5-6 / gpt-5-5 rules.
   if (m.includes('gpt-5-6-cyber') || m.includes('gpt-5-5-cyber')) return { input: 12.50, output: 75.00, cacheWrite: 15.625, cacheRead: 1.25 };
   if (m.includes('gpt-6-rosalind')) return tier({ input: 10.00, output: 50.00, cacheWrite: 12.50, cacheRead: 1.00 }, { input: 20.00, output: 75.00, cacheWrite: 25.00, cacheRead: 2.00 });
   if (m.includes('gpt-rosalind')) return { input: 5.00, output: 25.00, cacheWrite: 6.25, cacheRead: 0.50 }; // Research / Discovery
-  // GPT-6.2 Astra / Sol, incl. the -law and -healthcare configurations.
-  if (m.includes('gpt-6-2-astra')) return tier({ input: 8.00, output: 40.00, cacheWrite: 10.00, cacheRead: 0.40 }, { input: 16.00, output: 60.00, cacheWrite: 20.00, cacheRead: 0.80 });
+  // GPT-6.3 / 6.2 Astra and GPT-6.2 Sol, incl. the -law and -healthcare configurations.
+  if (m.includes('gpt-6-3-astra') || m.includes('gpt-6-2-astra')) return tier({ input: 8.00, output: 40.00, cacheWrite: 10.00, cacheRead: 0.40 }, { input: 16.00, output: 60.00, cacheWrite: 20.00, cacheRead: 0.80 });
   if (m.includes('gpt-6-2-sol')) return tier({ input: 2.00, output: 10.00, cacheWrite: 2.50, cacheRead: 0.10 }, { input: 4.00, output: 15.00, cacheWrite: 5.00, cacheRead: 0.20 });
   // GPT-6 Astra, incl. Astra for Law and Astra for Healthcare.
   if (m.includes('gpt-6-astra')) return tier({ input: 10.00, output: 50.00, cacheWrite: 12.50, cacheRead: 1.00 }, { input: 20.00, output: 75.00, cacheWrite: 25.00, cacheRead: 2.00 });
@@ -161,8 +163,11 @@ function getCodexPricing(model, inputTokens = 0) {
 
   if (m.includes('gpt-5-6-terra')) return tier({ input: 2.00, output: 12.00, cacheWrite: 2.50, cacheRead: 0.20 }, { input: 4.00, output: 18.00, cacheWrite: 5.00, cacheRead: 0.40 });
   if (m.includes('gpt-5-6-luna')) return tier({ input: 0.20, output: 1.20, cacheWrite: 0.25, cacheRead: 0.02 }, { input: 0.40, output: 1.80, cacheWrite: 0.50, cacheRead: 0.04 });
-  // GPT-5.6 Sol is on promotional pricing through 2026-11-30.
-  if (m.includes('gpt-5-6-sol') || m === 'gpt-5-6' || m.startsWith('gpt-5-6-')) return tier({ input: 4.00, output: 20.00, cacheWrite: 5.00, cacheRead: 0.40 }, { input: 8.00, output: 30.00, cacheWrite: 10.00, cacheRead: 0.80 });
+  if (m.includes('gpt-5-6-sol') || m === 'gpt-5-6' || m.startsWith('gpt-5-6-')) {
+    // Promotional pricing ran 2026-08-21 through 2026-11-30; usage from then keeps that rate.
+    if (date >= '2026-08-21' && date <= '2026-11-30') return tier({ input: 4.00, output: 20.00, cacheWrite: 5.00, cacheRead: 0.40 }, { input: 8.00, output: 30.00, cacheWrite: 10.00, cacheRead: 0.80 });
+    return tier({ input: 5.00, output: 30.00, cacheWrite: 6.25, cacheRead: 0.50 }, { input: 10.00, output: 45.00, cacheWrite: 12.50, cacheRead: 1.00 });
+  }
 
   // Plain GPT-5 and gpt-5-codex, dated snapshots included — before the gpt-5.N rules,
   // which would otherwise read "gpt-5-2025-08-07" as GPT-5.2.
@@ -170,7 +175,7 @@ function getCodexPricing(model, inputTokens = 0) {
 
   if (m.includes('codex-mini-latest')) return { input: 1.50, output: 6.00, cacheWrite: 0, cacheRead: 0.375 };
 
-  if (m.includes('gpt-5-5-pro')) return { input: 30.00, output: 180.00, cacheWrite: 0, cacheRead: 0 };
+  if (m.includes('gpt-5-5-pro')) return tier({ input: 30.00, output: 180.00, cacheWrite: 0, cacheRead: 0 }, { input: 60.00, output: 270.00, cacheWrite: 0, cacheRead: 0 });
   if (m.includes('gpt-5-5')) return tier({ input: 5.00, output: 30.00, cacheWrite: 0, cacheRead: 0.50 }, { input: 10.00, output: 45.00, cacheWrite: 0, cacheRead: 1.00 });
 
   if (m.includes('gpt-5-4-pro')) return tier({ input: 30.00, output: 180.00, cacheWrite: 0, cacheRead: 0 }, { input: 60.00, output: 270.00, cacheWrite: 0, cacheRead: 0 });
@@ -183,7 +188,7 @@ function getCodexPricing(model, inputTokens = 0) {
   if (m.includes('gpt-5-2-pro')) return { input: 21.00, output: 168.00, cacheWrite: 0, cacheRead: 0 };
   if (m.includes('gpt-5-2')) return { input: 1.75, output: 14.00, cacheWrite: 0, cacheRead: 0.175 }; // incl. gpt-5.2-codex
 
-  // gpt-5.1-codex(-max/-mini) and gpt-5-codex are no longer listed; last published rates.
+  // gpt-5.1-codex(-max/-mini) and the whole GPT-5 family are no longer listed; last published rates.
   if (m.includes('gpt-5-1-codex-mini')) return { input: 0.25, output: 2.00, cacheWrite: 0, cacheRead: 0.025 };
   if (m.includes('gpt-5-1')) return { input: 1.25, output: 10.00, cacheWrite: 0, cacheRead: 0.125 };
 
@@ -196,7 +201,7 @@ function getCodexPricing(model, inputTokens = 0) {
   if (m.includes('-nano')) return { input: 0.20, output: 1.25, cacheWrite: 0, cacheRead: 0.02 };
   if (m.includes('-mini')) return { input: 0.75, output: 4.50, cacheWrite: 0, cacheRead: 0.075 };
 
-  process.stderr.write(`[collect-usage] Unknown Codex model "${model}" — using GPT-5.6 Sol pricing\n`);
+  process.stderr.write(`[collect-usage] Unknown Codex model "${model}" — using the $4/$20 fallback rate\n`);
   return { input: 4.00, output: 20.00, cacheWrite: 5.00, cacheRead: 0.40 };
 }
 
@@ -703,7 +708,7 @@ function parseCodexFormat(filePath) {
     dd.cache_read += cachedTok;
     dd.reasoning_tokens += reasoningTok;
 
-    const pricing = getCodexPricing(currentModel, inputTok);
+    const pricing = getCodexPricing(currentModel, inputTok, date);
     // Output already includes reasoning per OpenAI — do NOT add reasoning separately.
     dd.cost += (nonCached * pricing.input + cachedTok * pricing.cacheRead + outputTok * pricing.output) / 1_000_000;
   }
